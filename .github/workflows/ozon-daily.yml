@@ -48,6 +48,7 @@ jobs:
       - name: refresh_products
         run: python src/run_sql.py sql/transform/products_from_postings.sql
       - name: dq_checks
+        id: dq
         run: python src/dq_checks.py
 
       # Утренний отчёт в Telegram. Шлём даже если проверки упали (!cancelled),
@@ -59,9 +60,10 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
 
-      # Если любой шаг выше упал — отдельное сообщение со ссылкой на прогон
+      # Упала загрузка (или сам отчёт) — отдельное сообщение со ссылкой на прогон.
+      # Если упали только проверки качества, алерт не нужен: ❌ уже есть в отчёте.
       - name: telegram_alert
-        if: ${{ failure() }}
+        if: ${{ failure() && steps.dq.outcome != 'failure' }}
         run: python src/telegram_report.py --alert
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
