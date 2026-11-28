@@ -6,7 +6,7 @@ target-version = "py312"
 select = ["E", "F", "W", "I"]   # стиль, ошибки, предупреждения, порядок импортов
 
 [tool.ruff.lint.isort]
-known-first-party = ["db", "migrate", "run_sql", "dq_checks"]
+known-first-party = ["db", "migrate", "run_sql", "dq_checks", "telegram_report"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

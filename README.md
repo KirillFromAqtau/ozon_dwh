@@ -91,6 +91,7 @@ src/load_accruals.py               API → raw → core (начисления)
 src/product_costs.py               выгрузка/загрузка себестоимости через CSV
 src/run_sql.py                     запуск SQL-файлов
 src/dq_checks.py                   проверки качества
+src/telegram_report.py             утренний отчёт в Telegram
 sql/init/                          создание базы Airflow при первом старте
 sql/schema/01_schema.sql           таблицы raw/core/mart
 sql/schema/02_marts.sql            витрины
@@ -146,6 +147,8 @@ gh secret set PG_HOST          # ep-....neon.tech (без -pooler)
 gh secret set PG_USER
 gh secret set PG_PASSWORD
 gh secret set PG_DB
+gh secret set TELEGRAM_BOT_TOKEN   # утренний отчёт (необязательно)
+gh secret set TELEGRAM_CHAT_ID
 
 gh workflow run ozon-daily.yml # ручной запуск
 gh run watch                   # следить за прогоном
@@ -153,6 +156,14 @@ gh run list --workflow=ozon-daily.yml --limit 5
 ```
 
 Если шаг упал — GitHub присылает письмо; `gh run view --log-failed` показывает ошибку.
+
+### Утренний отчёт в Telegram
+
+После загрузки `src/telegram_report.py` присылает в Telegram: отправления, ждущие
+отгрузки, со сроками (просроченные — 🔴), заказы за вчера / 7 дней / месяц,
+начисления Ozon и штрафы с начала месяца, результаты проверок качества.
+Если любой шаг упал — отдельное сообщение со ссылкой на прогон.
+Текст отчёта в публичный лог Actions не пишется.
 
 ## Что дал проект бизнесу
 
