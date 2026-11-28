@@ -74,3 +74,30 @@ def test_rebuild_is_idempotent(load_postings, load_accruals, run_sql, query):
     run_sql(ACCRUALS)
     run_sql(ACCRUALS)
     assert query("SELECT count(*) FROM core.accruals") == [(5,)]
+
+
+def test_price_markup_inside_commission(load_postings, load_accruals, run_sql, query):
+    """Реальный случай (FBO, 26.11): sale_price > seller_price, разница сидит в commission.commission.
+    1219,17 − 108,8 − 131,17 − 246 = 733,2 — без Unparsed."""
+    page = copy.deepcopy(load_json("accrual_page.json"))
+    kzt = lambda x: {"amount": x, "currency": "KZT"}  # noqa: E731
+    page["accruals"].append({
+        "accrual_id": 1005, "date": "2026-11-26", "accrued_category": "POSTING",
+        "unit_number": "99999999-0001-2",
+        "posting": {"delivery_schema": "Fbo", "products": [{
+            "sku": 900001, "quantity": 1,
+            "delivery": {"services": [{"type_id": 32, "accrued": kzt("-246")}]},
+            "commission": {
+                "bonus": kzt("0"), "commission": kzt("-239.97"),
+                "sale_price": kzt("1219.17"), "sale_amount": kzt("1219.17"),
+                "seller_price": kzt("1088"), "sale_commission": kzt("-108.8"),
+            },
+        }]},
+        "item_fees": None, "non_item_fee": None, "container_fees": None,
+        "total_amount": kzt("733.2"),
+    })
+    prepare(load_postings, load_accruals, run_sql, page=page)
+    rows = dict(query("SELECT accrual_type, amount::float FROM core.accruals WHERE ozon_accrual_id = 1005"))
+    assert "Unparsed" not in rows
+    assert rows["CommissionPriceMarkup"] == -131.17
+    assert sum(rows.values()) == 733.2

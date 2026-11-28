@@ -53,6 +53,21 @@ atoms AS (
     FROM acc CROSS JOIN LATERAL jsonb_array_elements(a->'posting'->'products') pr
     WHERE jsonb_typeof(pr->'commission') = 'object'
   UNION ALL
+    -- 1b'. Наценка Ozon сверх цены продавца. Бывает, когда sale_price (цена
+    --      для покупателя) выше seller_price (твоя цена): Ozon пишет в выручку
+    --      sale_price, а разницу забирает внутри поля commission.commission.
+    --      commission.commission = sale_commission + эта разница.
+    --      Обычно разница 0 — тогда атом не создаём.
+    SELECT a, (pr->>'sku')::bigint, 'commx:' || (pr->>'sku'),
+           NULL, 'CommissionPriceMarkup', 'commission',
+           (pr->'commission'->'commission'->>'amount')::numeric
+             - (pr->'commission'->'sale_commission'->>'amount')::numeric,
+           pr->'commission'->'commission'->>'currency'
+    FROM acc CROSS JOIN LATERAL jsonb_array_elements(a->'posting'->'products') pr
+    WHERE jsonb_typeof(pr->'commission'->'commission') = 'object'
+      AND abs((pr->'commission'->'commission'->>'amount')::numeric
+              - (pr->'commission'->'sale_commission'->>'amount')::numeric) > 0.005
+  UNION ALL
     -- 1c. Услуги доставки по товару (логистика, обратная логистика...)
     SELECT a, (pr->>'sku')::bigint, 'svc:' || (pr->>'sku') || ':' || (s->>'type_id') || ':' || n,
            (s->>'type_id')::int, NULL, NULL,
