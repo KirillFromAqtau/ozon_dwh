@@ -1,5 +1,7 @@
 # секреты и реальные коммерческие данные
 .env
+.env.*
+!.env.example
 sql/seed/my_setup.sql
 
 # окружение и кэш Python
