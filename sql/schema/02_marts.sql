@@ -115,11 +115,11 @@ GROUP BY a.offer_id, pr.name, uc.unit_cost_kzt;
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE VIEW mart.sales_daily AS
 SELECT
-    p.created_at::date                                              AS order_date,
+    (p.created_at AT TIME ZONE 'Asia/Aqtau')::date                  AS order_date,   -- день по Актау, не по UTC
     COUNT(DISTINCT p.posting_number)                                AS postings,
     COUNT(DISTINCT p.posting_number) FILTER (WHERE p.status = 'cancelled') AS cancelled,
     SUM(i.quantity)                                                 AS units,
-    ROUND(SUM(i.quantity * i.price * mart.fx(p.created_at::date, i.currency)), 0) AS gmv_kzt
+    ROUND(SUM(i.quantity * i.price * mart.fx((p.created_at AT TIME ZONE 'Asia/Aqtau')::date, i.currency)), 0) AS gmv_kzt
 FROM core.postings p
 JOIN core.posting_items i USING (posting_number)
 GROUP BY 1;
@@ -139,3 +139,44 @@ SELECT
 FROM core.production_batches b
 JOIN core.printers pr USING (printer_id)
 GROUP BY 1, 2;
+
+-- ---------------------------------------------------------------------
+-- 6. Деньги от Ozon по неделям и группам (для графика «куда уходят деньги»)
+--    Длинный формат: неделя × группа → сумма. DataLens сам разложит
+--    группы по цветам столбцов.
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE VIEW mart.accruals_weekly AS
+SELECT
+    date_trunc('week', a.operation_date)::date                         AS week,
+    COALESCE(a.accrual_group, m.accrual_group, 'other')               AS accrual_group,
+    ROUND(SUM(a.amount * mart.fx(a.operation_date, a.currency)), 0)   AS amount_kzt
+FROM core.accruals a
+LEFT JOIN core.accrual_type_map m ON m.accrual_type = a.accrual_type
+GROUP BY 1, 2;
+
+-- ---------------------------------------------------------------------
+-- 7. Своевременность отгрузки FBS: одна строка = одно отправление.
+--    sla_status: on_time / late / open (ещё есть время) /
+--                overdue_open (не отгружено, срок прошёл) / cancelled
+--    shipped_at — момент передачи в доставку (delivering_date из API).
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE VIEW mart.shipping_sla AS
+SELECT
+    p.posting_number,
+    p.status,
+    (p.shipment_deadline AT TIME ZONE 'Asia/Aqtau')::date                       AS deadline_date,
+    date_trunc('week', p.shipment_deadline AT TIME ZONE 'Asia/Aqtau')::date    AS deadline_week,
+    p.shipment_deadline,
+    p.shipped_at,
+    CASE
+        WHEN p.status = 'cancelled'                                   THEN 'cancelled'
+        WHEN p.shipped_at IS NULL AND p.shipment_deadline < now()     THEN 'overdue_open'
+        WHEN p.shipped_at IS NULL                                     THEN 'open'
+        WHEN p.shipped_at <= p.shipment_deadline                      THEN 'on_time'
+        ELSE 'late'
+    END                                                                         AS sla_status,
+    CASE WHEN p.shipped_at > p.shipment_deadline
+         THEN ROUND(EXTRACT(epoch FROM p.shipped_at - p.shipment_deadline) / 3600.0, 1)
+    END                                                                         AS hours_late
+FROM core.postings p
+WHERE p.scheme = 'FBS' AND p.shipment_deadline IS NOT NULL;
