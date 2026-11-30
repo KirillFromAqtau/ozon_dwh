@@ -17,16 +17,25 @@ def test_accruals_weekly(load_postings, load_accruals, run_sql, query):
     assert rows == {"revenue": 1500, "commission": -180, "logistics": -246, "penalty": -330, "returns": -160}
 
 
-def test_shipping_sla(load_postings, run_sql, query):
-    # фикстура: доставлен (отгружен 02.11 15:30 UTC при сроке 02.11 07:00 → опоздал на 8,5 ч),
-    # отменён, ждёт отгрузки со сроком 06.11 (уже в прошлом)
+def test_shipping_sla(load_postings, load_accruals, run_sql, query, conn):
+    # фикстура: 11111111 доставлен и оштрафован DefectRate (−330), 22222222 отменён,
+    # 33333333 ждёт отгрузки со сроком 06.11 (уже в прошлом)
     load_postings()
     run_sql(FBS, PRODUCTS)
-    rows = {n: (s, h) for n, s, h in query(
-        "SELECT posting_number, sla_status, hours_late::float FROM mart.shipping_sla")}
-    assert rows["11111111-0001-1"] == ("late", 8.5)
-    assert rows["22222222-0001-1"] == ("cancelled", None)
-    assert rows["33333333-0001-1"] == ("overdue_open", None)
+    load_accruals()
+    run_sql(ACCRUALS)
+    rows = {n: (s, float(p)) for n, s, p in query(
+        "SELECT posting_number, sla_status, penalty_kzt FROM mart.shipping_sla")}
+    assert rows["11111111-0001-1"] == ("late", -330)
+    assert rows["22222222-0001-1"] == ("cancelled", 0)
+    assert rows["33333333-0001-1"] == ("overdue_open", 0)
+
+    # без штрафа доставленное отправление считается отгруженным вовремя
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM core.accruals WHERE accrual_group = 'penalty'")
+    conn.commit()
+    assert query("SELECT sla_status FROM mart.shipping_sla WHERE posting_number = '11111111-0001-1'") == \
+        [("on_time",)]
 
 
 def test_sales_daily_uses_aqtau_date(load_postings, run_sql, query, conn):

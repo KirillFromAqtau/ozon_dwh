@@ -156,11 +156,26 @@ GROUP BY 1, 2;
 
 -- ---------------------------------------------------------------------
 -- 7. Своевременность отгрузки FBS: одна строка = одно отправление.
---    sla_status: on_time / late / open (ещё есть время) /
---                overdue_open (не отгружено, срок прошёл) / cancelled
---    shipped_at — момент передачи в доставку (delivering_date из API).
+--    Момента сдачи посылки в API нет, а даты Ozon задним числом
+--    переписывает, поэтому «опоздал» = за отправление начислен штраф
+--    DefectRate (группа penalty). Это мнение самого Ozon, по нему и платим.
+--    Штраф приходит через несколько дней после отгрузки: свежие on_time
+--    ещё могут стать late.
+--    sla_status: on_time / late / open (ждёт отгрузки, срок не прошёл) /
+--                overdue_open (ждёт отгрузки, срок прошёл) / cancelled
+--    hours_late — ориентир: часы от срока до передачи Ozon в доставку
+--    (delivering_date), это НЕ момент сдачи посылки продавцом.
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE VIEW mart.shipping_sla AS
+WITH penalty AS (
+    SELECT a.posting_number,
+           SUM(a.amount * mart.fx(a.operation_date, a.currency)) AS penalty_kzt
+    FROM core.accruals a
+    LEFT JOIN core.accrual_type_map m ON m.accrual_type = a.accrual_type
+    WHERE COALESCE(a.accrual_group, m.accrual_group) = 'penalty'
+      AND a.posting_number IS NOT NULL
+    GROUP BY 1
+)
 SELECT
     p.posting_number,
     p.status,
@@ -169,14 +184,17 @@ SELECT
     p.shipment_deadline,
     p.shipped_at,
     CASE
-        WHEN p.status = 'cancelled'                                   THEN 'cancelled'
-        WHEN p.shipped_at IS NULL AND p.shipment_deadline < now()     THEN 'overdue_open'
-        WHEN p.shipped_at IS NULL                                     THEN 'open'
-        WHEN p.shipped_at <= p.shipment_deadline                      THEN 'on_time'
-        ELSE 'late'
+        WHEN pen.posting_number IS NOT NULL                                     THEN 'late'
+        WHEN p.status = 'cancelled'                                             THEN 'cancelled'
+        WHEN p.status IN ('awaiting_packaging', 'awaiting_deliver')
+             AND p.shipment_deadline < now()                                    THEN 'overdue_open'
+        WHEN p.status IN ('awaiting_packaging', 'awaiting_deliver')             THEN 'open'
+        ELSE 'on_time'
     END                                                                         AS sla_status,
     CASE WHEN p.shipped_at > p.shipment_deadline
          THEN ROUND(EXTRACT(epoch FROM p.shipped_at - p.shipment_deadline) / 3600.0, 1)
-    END                                                                         AS hours_late
+    END                                                                         AS hours_late,
+    ROUND(COALESCE(pen.penalty_kzt, 0), 0)                                      AS penalty_kzt
 FROM core.postings p
+LEFT JOIN penalty pen USING (posting_number)
 WHERE p.scheme = 'FBS' AND p.shipment_deadline IS NOT NULL;
