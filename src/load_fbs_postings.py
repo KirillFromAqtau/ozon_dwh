@@ -43,10 +43,19 @@ HEADERS = {
 # --------------------------------------------------------------------------
 # EXTRACT
 # --------------------------------------------------------------------------
-def post_with_retry(body: dict, retries: int = 3) -> dict:
-    """POST-запрос с повторами: на 429 (лимит запросов) и 5xx ждём и пробуем ещё."""
+def post_with_retry(body: dict, retries: int = 5) -> dict:
+    """POST-запрос с повторами: на 429 (лимит запросов), 5xx и обрыв сети
+    (Connection reset, таймаут) ждём 2, 4, 8, 16 с и пробуем ещё."""
     for attempt in range(1, retries + 1):
-        resp = requests.post(API_URL, headers=HEADERS, json=body, timeout=30)
+        try:
+            resp = requests.post(API_URL, headers=HEADERS, json=body, timeout=30)
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if attempt == retries:
+                raise
+            wait = 2 ** attempt
+            print(f"  сеть: {type(e).__name__}, повтор через {wait} с...")
+            time.sleep(wait)
+            continue
         if resp.status_code == 200:
             return resp.json()
         if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries:

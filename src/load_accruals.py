@@ -31,9 +31,18 @@ HEADERS = {
 
 
 
-def post(path: str, body: dict, retries: int = 4) -> dict:
+def post(path: str, body: dict, retries: int = 5) -> dict:
+    """POST с повторами на 429, 5xx и обрыв сети (Connection reset, таймаут)."""
     for attempt in range(1, retries + 1):
-        resp = requests.post(BASE + path, headers=HEADERS, json=body, timeout=60)
+        try:
+            resp = requests.post(BASE + path, headers=HEADERS, json=body, timeout=60)
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if attempt == retries:
+                raise
+            wait = 2 ** attempt
+            print(f"  сеть: {type(e).__name__}, повтор через {wait} с...")
+            time.sleep(wait)
+            continue
         if resp.status_code == 200:
             return resp.json()
         if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries:
