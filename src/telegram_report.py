@@ -211,10 +211,20 @@ def main():
     args = ap.parse_args()
 
     if args.get_chat_id:
-        chats = {u["message"]["chat"]["id"]: u["message"]["chat"].get("first_name", "")
-                 for u in tg("getUpdates") if "message" in u}
+        # личка — "message"; добавление бота в группу — "my_chat_member"
+        chats = {}
+        for u in tg("getUpdates"):
+            for kind in ("message", "my_chat_member", "channel_post"):
+                chat = (u.get(kind) or {}).get("chat")
+                if chat:
+                    name = chat.get("title") or chat.get("first_name", "")
+                    chats[chat["id"]] = f"{chat.get('type', '')}: {name}"
+                # группа превратилась в супергруппу — у неё новый id
+                new_id = (u.get(kind) or {}).get("migrate_to_chat_id")
+                if new_id:
+                    chats[new_id] = "supergroup (новый id после миграции)"
         if not chats:
-            print("Пусто. Напиши боту любое сообщение в Telegram и запусти ещё раз.")
+            print("Пусто. Напиши боту любое сообщение (или заново добавь его в группу) и запусти ещё раз.")
         for cid, name in chats.items():
             print(f"chat_id = {cid}  ({name})")
         return 0
