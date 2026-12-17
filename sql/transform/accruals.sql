@@ -52,6 +52,9 @@ atoms AS (
            pr->'commission'->'sale_commission'->>'currency'
     FROM acc CROSS JOIN LATERAL jsonb_array_elements(a->'posting'->'products') pr
     WHERE jsonb_typeof(pr->'commission') = 'object'
+      -- бывает, что sale_commission приходит пустым (декабрь 2026) — тогда вся
+      -- комиссия лежит в commission.commission и её заберёт атом 1b' ниже
+      AND pr->'commission'->'sale_commission'->>'amount' IS NOT NULL
   UNION ALL
     -- 1b'. Наценка Ozon сверх цены продавца. Бывает, когда sale_price (цена
     --      для покупателя) выше seller_price (твоя цена): Ozon пишет в выручку
@@ -59,14 +62,18 @@ atoms AS (
     --      commission.commission = sale_commission + эта разница.
     --      Обычно разница 0 — тогда атом не создаём.
     SELECT a, (pr->>'sku')::bigint, 'commx:' || (pr->>'sku'),
-           NULL, 'CommissionPriceMarkup', 'commission',
+           NULL,
+           CASE WHEN pr->'commission'->'sale_commission'->>'amount' IS NULL
+                THEN 'SaleCommission'            -- sale_commission пуст: это и есть вся комиссия
+                ELSE 'CommissionPriceMarkup' END,
+           'commission',
            (pr->'commission'->'commission'->>'amount')::numeric
-             - (pr->'commission'->'sale_commission'->>'amount')::numeric,
+             - COALESCE((pr->'commission'->'sale_commission'->>'amount')::numeric, 0),
            pr->'commission'->'commission'->>'currency'
     FROM acc CROSS JOIN LATERAL jsonb_array_elements(a->'posting'->'products') pr
     WHERE jsonb_typeof(pr->'commission'->'commission') = 'object'
       AND abs((pr->'commission'->'commission'->>'amount')::numeric
-              - (pr->'commission'->'sale_commission'->>'amount')::numeric) > 0.005
+              - COALESCE((pr->'commission'->'sale_commission'->>'amount')::numeric, 0)) > 0.005
   UNION ALL
     -- 1c. Услуги доставки по товару (логистика, обратная логистика...)
     SELECT a, (pr->>'sku')::bigint, 'svc:' || (pr->>'sku') || ':' || (s->>'type_id') || ':' || n,
@@ -133,7 +140,10 @@ LEFT JOIN core.accrual_types t ON t.type_id = x.type_id
 LEFT JOIN core.posting_items pi
        ON pi.posting_number = x.a->>'unit_number' AND pi.ozon_sku = x.sku
 LEFT JOIN core.products pr
-       ON pr.ozon_sku = x.sku;          -- для ITEM-начислений без отправления
+       ON pr.ozon_sku = x.sku           -- для ITEM-начислений без отправления
+-- атом без суммы (Ozon прислал поле, но пустое) пропускаем: если из-за этого
+-- что-то не сошлось с total_amount, разница уже лежит в строке Unparsed
+WHERE x.amount IS NOT NULL;
 
 -- 2. Дата вручения ≈ день, когда Ozon начислил выручку за отправление
 UPDATE core.postings p

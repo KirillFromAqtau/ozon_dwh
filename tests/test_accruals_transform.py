@@ -101,3 +101,27 @@ def test_price_markup_inside_commission(load_postings, load_accruals, run_sql, q
     assert "Unparsed" not in rows
     assert rows["CommissionPriceMarkup"] == -131.17
     assert sum(rows.values()) == 733.2
+
+
+def test_empty_sale_commission(load_postings, load_accruals, run_sql, query):
+    """Реальный случай (03.12): sale_commission пришёл без суммы, комиссия только в commission.commission.
+    Раньше падало на NOT NULL; теперь комиссия берётся из commission.commission, без Unparsed."""
+    page = copy.deepcopy(load_json("accrual_page.json"))
+    kzt = lambda x: {"amount": x, "currency": "KZT"}  # noqa: E731
+    page["accruals"].append({
+        "accrual_id": 1006, "date": "2026-12-03", "accrued_category": "POSTING",
+        "unit_number": "99999999-0001-3",
+        "posting": {"products": [{
+            "sku": 900001, "quantity": 1,
+            "delivery": {"services": [{"type_id": 32, "accrued": kzt("-246")}]},
+            "commission": {
+                "sale_amount": kzt("1748"), "commission": kzt("-209.76"),
+                "sale_commission": {"amount": None, "currency": "KZT"},
+            },
+        }]},
+        "item_fees": None, "non_item_fee": None, "container_fees": None,
+        "total_amount": kzt("1292.24"),
+    })
+    prepare(load_postings, load_accruals, run_sql, page=page)
+    rows = dict(query("SELECT accrual_type, amount::float FROM core.accruals WHERE ozon_accrual_id = 1006"))
+    assert rows == {"SaleAmount": 1748.0, "SaleCommission": -209.76, "Logistic": -246.0}
