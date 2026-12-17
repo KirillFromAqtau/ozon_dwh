@@ -28,6 +28,7 @@ MAX_SHIP_LINES = 15          # больше строк «отгрузить» в
 TG_LIMIT = 4000              # лимит Telegram — 4096 символов, берём с запасом
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 AWAITING = ("awaiting_packaging", "awaiting_deliver")
+FILAMENT_LOW_KG = 1.0        # расчётный остаток ниже — предупредить «заканчивается»
 
 
 def money(x):
@@ -99,6 +100,21 @@ def top_products(cur, date_from, date_to, limit=3):
     return [(name, int(q)) for name, q in cur.fetchall()]
 
 
+def filament_alerts(cur, low_kg=FILAMENT_LOW_KG):
+    """Материалы, где расчётный остаток ниже порога (mart.filament_stock).
+    Отрицательный — почти наверняка забыта закупка."""
+    cur.execute("""
+        SELECT color, balance_kg FROM mart.filament_stock
+        WHERE balance_kg < %s
+        ORDER BY balance_kg, color""", (low_kg,))
+    return [(color, float(bal)) for color, bal in cur.fetchall()]
+
+
+def kg(x):
+    """1.25 → '1,3 кг'"""
+    return f"{x:.1f} кг".replace(".", ",")
+
+
 # ---------------------------------------------------------------------
 #  Сборка текста (HTML-разметка Telegram: <b>, <i>)
 # ---------------------------------------------------------------------
@@ -124,6 +140,7 @@ def build_report(conn, today=None):
         s_month = sales(cur, month_start, today)
         m = money_month(cur, month_start, today)
         top = top_products(cur, today - timedelta(days=7), yesterday)
+        filament = filament_alerts(cur)
     dq = run_checks(conn)
 
     out = [f"📦 <b>Ozon · {today:%d.%m} ({WEEKDAYS[today.weekday()]})</b>", ""]
@@ -160,7 +177,18 @@ def build_report(conn, today=None):
         out.append(f"   из них штрафы: {money(m['penalty'])}")
     out.append("")
 
-    # 4. Проверки качества данных
+    # 4. Пластик: напоминание внести закупку (показываем только если есть проблема)
+    if filament:
+        out.append("🧵 <b>Пластик (расчёт)</b>")
+        for color, bal in filament:
+            if bal < 0:
+                out.append(f"⚠️ {e(color)}: расход больше закупок на {kg(-bal)} — внеси закупку")
+            else:
+                out.append(f"🟡 {e(color)}: осталось ~{kg(bal)}")
+        out.append("<i>python src/add_purchase.py</i>")
+        out.append("")
+
+    # 5. Проверки качества данных
     bad = [(n, p, s) for n, p, s in dq if s != "OK"]
     if bad:
         out.append("🔎 <b>Проверки</b>")

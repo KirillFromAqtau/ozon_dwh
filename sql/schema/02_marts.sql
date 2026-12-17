@@ -17,10 +17,25 @@ $$;
 --    пластик + электричество + амортизация принтера + упаковка
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE VIEW mart.product_unit_cost AS
-WITH filament_price AS (          -- средневзвешенная цена кг по материалу
+--    Цена пластика — средневзвешенная по ПОСЛЕДНИМ закупкам, покрывающим ~10 кг
+--    каждого материала (самая свежая закупка + более старые, пока не наберётся 10 кг).
+--    Так цена следует за тем пластиком, который сейчас на принтерах, а не за всей
+--    историей: дешёвая оптовая партия сразу снижает себестоимость.
+WITH purchases_recent AS (
     SELECT material_id,
-           SUM(total_cost * mart.fx(purchase_date, currency)) / SUM(weight_kg) AS kzt_per_kg
+           weight_kg,
+           total_cost * mart.fx(purchase_date, currency) AS cost_kzt,
+           COALESCE(SUM(weight_kg) OVER (
+               PARTITION BY material_id
+               ORDER BY purchase_date DESC, purchase_id DESC
+               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS kg_newer   -- сколько кг куплено позже
     FROM core.material_purchases
+),
+filament_price AS (
+    SELECT material_id,
+           SUM(cost_kzt) / SUM(weight_kg) AS kzt_per_kg
+    FROM purchases_recent
+    WHERE kg_newer < 10
     GROUP BY material_id
 ),
 settings AS (                     -- актуальные (последние) значения настроек
@@ -198,3 +213,44 @@ SELECT
 FROM core.postings p
 LEFT JOIN penalty pen USING (posting_number)
 WHERE p.scheme = 'FBS' AND p.shipment_deadline IS NOT NULL;
+
+-- ---------------------------------------------------------------------
+-- 8. Расчётный остаток пластика по материалам (кг)
+--    куплено (core.material_purchases) − израсходовано по продажам
+--    (штуки × норматив filament_g из core.products).
+--    Брак, тестовая печать и запас на полке сюда не попадают, поэтому
+--    реальный остаток МЕНЬШЕ расчётного. Отрицательный остаток почти
+--    наверняка значит: купил пластик, но не внёс закупку.
+--    Не считаем заказы, отменённые до отгрузки (их, скорее всего, не печатали).
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE VIEW mart.filament_stock AS
+WITH bought AS (
+    SELECT material_id,
+           SUM(weight_kg)       AS bought_kg,
+           MAX(purchase_date)   AS last_purchase
+    FROM core.material_purchases
+    GROUP BY material_id
+),
+used AS (
+    SELECT pr.material_id,
+           SUM(i.quantity * pr.filament_g) / 1000.0 AS used_kg
+    FROM core.postings p
+    JOIN core.posting_items i USING (posting_number)
+    JOIN core.products pr USING (offer_id)
+    WHERE pr.material_id IS NOT NULL
+      AND pr.filament_g IS NOT NULL
+      AND NOT (p.status = 'cancelled' AND p.shipped_at IS NULL)
+    GROUP BY pr.material_id
+)
+SELECT
+    m.material_id,
+    m.name,
+    m.color,
+    COALESCE(b.bought_kg, 0)                                  AS bought_kg,
+    ROUND(COALESCE(u.used_kg, 0), 2)                          AS used_kg,
+    ROUND(COALESCE(b.bought_kg, 0) - COALESCE(u.used_kg, 0), 2) AS balance_kg,
+    b.last_purchase
+FROM core.materials m
+LEFT JOIN bought b USING (material_id)
+LEFT JOIN used   u USING (material_id)
+WHERE b.material_id IS NOT NULL OR u.material_id IS NOT NULL;
